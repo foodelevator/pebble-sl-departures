@@ -4,6 +4,9 @@ var customClay = require("./custom-clay");
 
 var MAX_DEPARTURES = 3;
 var REFRESH_INTERVAL_MS = 60 * 1000;
+var LOCATION_TIMEOUT_MS = 10 * 1000;
+var LOCATION_MAX_AGE_MS = 5 * 60 * 1000;
+var STOCKHOLM_LONGITUDE_SCALE = 0.51;
 var ROUTES_STORAGE_KEY = "sl-routes";
 
 var clay = new Clay(clayConfig, customClay, { autoHandleEvents: false });
@@ -32,13 +35,25 @@ function normalizeRoutes(value) {
       Number.isFinite(Number(route.directionCode)) &&
       typeof route.direction === "string" && route.direction.length > 0;
   }).map(function(route) {
-    return {
+    var normalized = {
       siteId: Number(route.siteId),
       stopName: route.stopName,
       line: route.line,
       directionCode: Number(route.directionCode),
       direction: route.direction
     };
+    var lat = Number(route.lat);
+    var lon = Number(route.lon);
+
+    if (route.lat !== undefined && route.lat !== null && route.lat !== "" &&
+        route.lon !== undefined && route.lon !== null && route.lon !== "" &&
+        Number.isFinite(lat) && lat >= -90 && lat <= 90 &&
+        Number.isFinite(lon) && lon >= -180 && lon <= 180) {
+      normalized.lat = lat;
+      normalized.lon = lon;
+    }
+
+    return normalized;
   });
 }
 
@@ -225,10 +240,63 @@ function changeRoute(offset) {
   fetchDepartures();
 }
 
+function distanceScore(lat, lon, route) {
+  var latDelta = route.lat - lat;
+  var lonDelta = (route.lon - lon) * STOCKHOLM_LONGITUDE_SCALE;
+
+  return latDelta * latDelta + lonDelta * lonDelta;
+}
+
+function selectClosestRoute(callback) {
+  var hasRouteCoordinates = routes.some(function(route) {
+    return Number.isFinite(route.lat) && Number.isFinite(route.lon);
+  });
+
+  if (!hasRouteCoordinates || typeof navigator === "undefined" ||
+      !navigator.geolocation) {
+    callback();
+    return;
+  }
+
+  navigator.geolocation.getCurrentPosition(function(position) {
+    var lat = Number(position.coords.latitude);
+    var lon = Number(position.coords.longitude);
+    var closestIndex = -1;
+    var closestScore = Infinity;
+
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      routes.forEach(function(route, index) {
+        if (!Number.isFinite(route.lat) || !Number.isFinite(route.lon)) {
+          return;
+        }
+
+        var score = distanceScore(lat, lon, route);
+        if (score < closestScore) {
+          closestScore = score;
+          closestIndex = index;
+        }
+      });
+    }
+
+    if (closestIndex !== -1) {
+      activeRouteIndex = closestIndex;
+      console.log("Selected closest configured stop: " + routes[closestIndex].stopName);
+    }
+    callback();
+  }, function(error) {
+    console.log("Could not get phone location: " + error.code + " " + error.message);
+    callback();
+  }, {
+    enableHighAccuracy: true,
+    maximumAge: LOCATION_MAX_AGE_MS,
+    timeout: LOCATION_TIMEOUT_MS
+  });
+}
+
 Pebble.addEventListener("ready", function() {
   console.log("PebbleKit JS ready");
   routes = loadRoutes();
-  fetchDepartures();
+  selectClosestRoute(fetchDepartures);
   refreshTimer = setInterval(fetchDepartures, REFRESH_INTERVAL_MS);
 });
 
@@ -255,7 +323,7 @@ Pebble.addEventListener("webviewclosed", function(event) {
     var settings = clay.getSettings(event.response, false);
     var serializedRoutes = settings.routes && settings.routes.value;
     saveRoutes(JSON.parse(serializedRoutes || "[]"));
-    fetchDepartures();
+    selectClosestRoute(fetchDepartures);
   } catch (error) {
     console.log("Could not save routes: " + error);
   }

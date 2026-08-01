@@ -247,6 +247,8 @@ module.exports = function() {
       var route = {
         siteId: Number(selectedSite.id),
         stopName: String(selectedSite.name),
+        lat: Number(selectedSite.lat),
+        lon: Number(selectedSite.lon),
         line: option.line,
         directionCode: option.directionCode,
         direction: option.direction

@@ -17,6 +17,9 @@
     "targetPlatforms": [
       "emery"
     ],
+    "capabilities": [
+      "location"
+    ],
     "watchapp": {
       "watchface": false
     },
