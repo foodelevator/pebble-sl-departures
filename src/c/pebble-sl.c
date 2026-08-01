@@ -2,6 +2,8 @@
 
 static Window *s_window;
 static Layer *s_content_layer;
+static Layer *s_navigation_layer;
+static Layer *s_line_background_layer;
 static TextLayer *s_line_layer;
 static TextLayer *s_route_layer;
 static Layer *s_dividers_layer;
@@ -14,10 +16,21 @@ static char s_pending_route[128];
 static char s_pending_departures[128];
 static PropertyAnimation *s_slide_animation;
 static int8_t s_navigation_direction;
+static uint16_t s_route_index;
+static uint16_t s_route_count;
 static bool s_sliding_out;
 
 static void show_departure_status(const char *status) {
   snprintf(s_departures, sizeof(s_departures), "%s", status);
+  text_layer_set_text(s_departures_layer, s_departures);
+}
+
+static void show_loading_state(void) {
+  s_line[0] = '\0';
+  s_route[0] = '\0';
+  s_departures[0] = '\0';
+  text_layer_set_text(s_line_layer, s_line);
+  text_layer_set_text(s_route_layer, s_route);
   text_layer_set_text(s_departures_layer, s_departures);
 }
 
@@ -102,7 +115,21 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   Tuple *route_tuple = dict_find(iter, MESSAGE_KEY_route);
   Tuple *departures_tuple = dict_find(iter, MESSAGE_KEY_departures);
   Tuple *status_tuple = dict_find(iter, MESSAGE_KEY_status);
+  Tuple *route_index_tuple = dict_find(iter, MESSAGE_KEY_route_index);
+  Tuple *route_count_tuple = dict_find(iter, MESSAGE_KEY_route_count);
   Tuple *body_tuple = departures_tuple ? departures_tuple : status_tuple;
+
+  if (route_index_tuple) {
+    int32_t index = route_index_tuple->value->int32;
+    s_route_index = index > 0 ? index : 0;
+  }
+  if (route_count_tuple) {
+    int32_t count = route_count_tuple->value->int32;
+    s_route_count = count > 0 ? count : 0;
+  }
+  if (route_index_tuple || route_count_tuple) {
+    layer_mark_dirty(s_navigation_layer);
+  }
 
   bool route_changed = route_tuple && strcmp(s_route, route_tuple->value->cstring) != 0;
   if (route_changed && s_navigation_direction != 0 && !s_slide_animation) {
@@ -175,11 +202,40 @@ static TextLayer *create_text_layer(GRect frame, GFont font, GTextAlignment alig
   return layer;
 }
 
+static void line_background_update_proc(Layer *layer, GContext *context) {
+  graphics_context_set_fill_color(context, GColorOxfordBlue);
+  graphics_fill_rect(context, layer_get_bounds(layer), 0, GCornerNone);
+}
+
 static void dividers_update_proc(Layer *layer, GContext *context) {
   GRect bounds = layer_get_bounds(layer);
   graphics_context_set_stroke_color(context, GColorCobaltBlue);
   graphics_draw_line(context, GPoint(0, 33), GPoint(bounds.size.w, 33));
   graphics_draw_line(context, GPoint(0, 61), GPoint(bounds.size.w, 61));
+}
+
+static void navigation_update_proc(Layer *layer, GContext *context) {
+  GRect bounds = layer_get_bounds(layer);
+  int16_t center_x = bounds.size.w / 2;
+  graphics_context_set_stroke_color(context, GColorCobaltBlue);
+
+  if (s_route_count > 0 && s_route_index > 0) {
+    for (int16_t i = 0; i <= 6; ++i) {
+      graphics_draw_line(context,
+          GPoint(center_x - i, 3 + i),
+          GPoint(center_x + i, 3 + i));
+    }
+  }
+
+  if (s_route_count > 0 && s_route_index + 1 < s_route_count) {
+    for (int16_t i = 0; i <= 6; ++i) {
+      int16_t half_width = 6 - i;
+      int16_t y = bounds.size.h - 9 + i;
+      graphics_draw_line(context,
+          GPoint(center_x - half_width, y),
+          GPoint(center_x + half_width, y));
+    }
+  }
 }
 
 static void window_load(Window *window) {
@@ -189,18 +245,20 @@ static void window_load(Window *window) {
   s_content_layer = layer_create(bounds);
   layer_add_child(window_layer, s_content_layer);
 
+  s_line_background_layer = layer_create(GRect(0, 0, bounds.size.w, 59));
+  layer_set_update_proc(s_line_background_layer, line_background_update_proc);
+  layer_add_child(s_content_layer, s_line_background_layer);
+
   s_line_layer = create_text_layer(
-      GRect(0, -2, bounds.size.w, 61),
+      GRect(0, 3, bounds.size.w, 56),
       fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD), GTextAlignmentCenter,
-      GColorWhite, GColorOxfordBlue);
-  text_layer_set_text(s_line_layer, "");
+      GColorWhite, GColorClear);
   layer_add_child(s_content_layer, text_layer_get_layer(s_line_layer));
 
   s_route_layer = create_text_layer(
       GRect(0, 59, bounds.size.w, 58),
       fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), GTextAlignmentCenter,
       GColorWhite, GColorCobaltBlue);
-  text_layer_set_text(s_route_layer, "No routes configured");
   layer_add_child(s_content_layer, text_layer_get_layer(s_route_layer));
 
   s_dividers_layer = layer_create(GRect(14, 117, bounds.size.w - 28, 108));
@@ -211,19 +269,26 @@ static void window_load(Window *window) {
       GRect(4, 117, bounds.size.w - 8, 111),
       fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD), GTextAlignmentCenter,
       GColorOxfordBlue, GColorClear);
-  text_layer_set_text(s_departures_layer, "Add routes in\nthe phone app");
   text_layer_set_overflow_mode(s_departures_layer, GTextOverflowModeTrailingEllipsis);
   layer_add_child(s_content_layer, text_layer_get_layer(s_departures_layer));
+
+  s_navigation_layer = layer_create(bounds);
+  layer_set_update_proc(s_navigation_layer, navigation_update_proc);
+  layer_add_child(window_layer, s_navigation_layer);
+
+  show_loading_state();
 }
 
 static void window_unload(Window *window) {
   if (s_slide_animation) {
     animation_unschedule(property_animation_get_animation(s_slide_animation));
   }
+  layer_destroy(s_navigation_layer);
   text_layer_destroy(s_departures_layer);
   layer_destroy(s_dividers_layer);
   text_layer_destroy(s_route_layer);
   text_layer_destroy(s_line_layer);
+  layer_destroy(s_line_background_layer);
   layer_destroy(s_content_layer);
 }
 

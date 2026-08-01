@@ -80,6 +80,8 @@ function routeMessage(route, values) {
   values = values || {};
   values.line = route ? route.line : "";
   values.route = route ? route.stopName + "\n→ " + route.direction : "No routes configured";
+  values.route_index = route ? activeRouteIndex : 0;
+  values.route_count = routes.length;
   return values;
 }
 
