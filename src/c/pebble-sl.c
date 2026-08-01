@@ -16,6 +16,10 @@ static char s_departures[128];
 static char s_pending_line[16];
 static char s_pending_route[128];
 static char s_pending_departures[128];
+static char s_departure_clock[3][6];
+static time_t s_departure_time[3];
+static uint8_t s_departure_count;
+static AppTimer *s_countdown_timer;
 static PropertyAnimation *s_slide_animation;
 static int8_t s_navigation_direction;
 static uint16_t s_route_index;
@@ -27,12 +31,129 @@ static const uint32_t SCROLL_IN_DURATION = 110;
 static const int16_t SCROLL_OUT_DISTANCE = 20;
 static const int16_t SCROLL_IN_DISTANCE = 8;
 
+static void update_departures_from_schedule(void);
+static void countdown_timer_callback(void *context);
+
+static void clear_departure_schedule(void) {
+  s_departure_count = 0;
+  if (s_countdown_timer) {
+    app_timer_cancel(s_countdown_timer);
+    s_countdown_timer = NULL;
+  }
+}
+
+static long departure_minutes_at(time_t expected, time_t now,
+                                 uint16_t milliseconds) {
+  long seconds = (long)(expected - now);
+  if (milliseconds > 0) {
+    --seconds;
+  }
+  return seconds > 0 ? seconds / 60 : 0;
+}
+
+static void schedule_countdown_update(void) {
+  if (s_departure_count == 0 || s_countdown_timer) {
+    return;
+  }
+
+  time_t now;
+  uint16_t milliseconds;
+  time_ms(&now, &milliseconds);
+  uint32_t next_delay_ms = 0;
+
+  for (uint8_t i = 0; i < s_departure_count; ++i) {
+    long minutes = departure_minutes_at(s_departure_time[i], now, milliseconds);
+    if (minutes == 0) {
+      continue;
+    }
+
+    // This is the first whole second whose rounded-down minute value is lower.
+    time_t update_at = s_departure_time[i] - minutes * 60 + 1;
+    long delay_ms = (long)(update_at - now) * 1000 - milliseconds;
+    if (delay_ms < 1) {
+      delay_ms = 1;
+    }
+    if (next_delay_ms == 0 || (uint32_t)delay_ms < next_delay_ms) {
+      next_delay_ms = (uint32_t)delay_ms;
+    }
+  }
+
+  if (next_delay_ms > 0) {
+    s_countdown_timer = app_timer_register(
+        next_delay_ms, countdown_timer_callback, NULL);
+  }
+}
+
+static void update_departures_from_schedule(void) {
+  time_t now;
+  uint16_t milliseconds;
+  time_ms(&now, &milliseconds);
+  char departures[sizeof(s_departures)] = "";
+  size_t used = 0;
+
+  for (uint8_t i = 0; i < s_departure_count; ++i) {
+    long minutes = departure_minutes_at(
+        s_departure_time[i], now, milliseconds);
+    int written = snprintf(departures + used, sizeof(departures) - used,
+                           "%s%s (%ld min)", i ? "\n" : "",
+                           s_departure_clock[i], minutes);
+    if (written < 0 || (size_t)written >= sizeof(departures) - used) {
+      break;
+    }
+    used += (size_t)written;
+  }
+
+  if (strcmp(s_departures, departures) != 0) {
+    snprintf(s_departures, sizeof(s_departures), "%s", departures);
+    text_layer_set_text(s_departures_layer, s_departures);
+  }
+}
+
+static void countdown_timer_callback(void *context) {
+  s_countdown_timer = NULL;
+  if (s_departure_count > 0) {
+    update_departures_from_schedule();
+    schedule_countdown_update();
+  }
+}
+
+static void set_departure_schedule(const char *value) {
+  clear_departure_schedule();
+  const char *cursor = value;
+
+  while (*cursor && s_departure_count < ARRAY_LENGTH(s_departure_time)) {
+    const char *comma = strchr(cursor, ',');
+    if (!comma || comma - cursor != 5) {
+      break;
+    }
+
+    char *end;
+    long timestamp = strtol(comma + 1, &end, 10);
+    if (end == comma + 1 || timestamp <= 0) {
+      break;
+    }
+
+    memcpy(s_departure_clock[s_departure_count], cursor, 5);
+    s_departure_clock[s_departure_count][5] = '\0';
+    s_departure_time[s_departure_count] = (time_t)timestamp;
+    ++s_departure_count;
+
+    if (*end != '\n') {
+      break;
+    }
+    cursor = end + 1;
+  }
+
+  schedule_countdown_update();
+}
+
 static void show_departure_status(const char *status) {
   snprintf(s_departures, sizeof(s_departures), "%s", status);
   text_layer_set_text(s_departures_layer, s_departures);
 }
 
 static void show_loading_state(void) {
+  clear_departure_schedule();
   s_line[0] = '\0';
   s_route[0] = '\0';
   s_departures[0] = '\0';
@@ -59,10 +180,14 @@ static void send_command(uint32_t key, int8_t value) {
 static void apply_pending_content(void) {
   snprintf(s_line, sizeof(s_line), "%s", s_pending_line);
   snprintf(s_route, sizeof(s_route), "%s", s_pending_route);
-  snprintf(s_departures, sizeof(s_departures), "%s", s_pending_departures);
   text_layer_set_text(s_line_layer, s_line);
   text_layer_set_text(s_route_layer, s_route);
-  text_layer_set_text(s_departures_layer, s_departures);
+  if (s_departure_count > 0) {
+    update_departures_from_schedule();
+  } else {
+    snprintf(s_departures, sizeof(s_departures), "%s", s_pending_departures);
+    text_layer_set_text(s_departures_layer, s_departures);
+  }
 }
 
 static void slide_stopped_handler(Animation *animation, bool finished, void *context);
@@ -122,6 +247,7 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   Tuple *line_tuple = dict_find(iter, MESSAGE_KEY_line);
   Tuple *route_tuple = dict_find(iter, MESSAGE_KEY_route);
   Tuple *departures_tuple = dict_find(iter, MESSAGE_KEY_departures);
+  Tuple *departure_data_tuple = dict_find(iter, MESSAGE_KEY_departure_data);
   Tuple *status_tuple = dict_find(iter, MESSAGE_KEY_status);
   Tuple *route_index_tuple = dict_find(iter, MESSAGE_KEY_route_index);
   Tuple *route_count_tuple = dict_find(iter, MESSAGE_KEY_route_count);
@@ -137,6 +263,12 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   }
   if (route_index_tuple || route_count_tuple) {
     layer_mark_dirty(s_navigation_layer);
+  }
+
+  if (departures_tuple && departure_data_tuple) {
+    set_departure_schedule(departure_data_tuple->value->cstring);
+  } else if (body_tuple) {
+    clear_departure_schedule();
   }
 
   bool content_changed =
@@ -161,20 +293,27 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
     s_navigation_direction = 0;
   }
 
-  if (body_tuple) {
+  if (departures_tuple && s_departure_count > 0) {
+    update_departures_from_schedule();
+  } else if (body_tuple) {
     show_departure_status(body_tuple->value->cstring);
+  }
+
+  if (body_tuple) {
     APP_LOG(APP_LOG_LEVEL_INFO, "Received departures/status: %s", s_departures);
   }
 }
 
 static void inbox_dropped_callback(AppMessageResult reason, void *context) {
   APP_LOG(APP_LOG_LEVEL_ERROR, "Message dropped: %d", (int)reason);
+  clear_departure_schedule();
   show_departure_status("Message dropped");
 }
 
 static void outbox_failed_callback(DictionaryIterator *iter, AppMessageResult reason,
                                    void *context) {
   APP_LOG(APP_LOG_LEVEL_ERROR, "Refresh request failed: %d", (int)reason);
+  clear_departure_schedule();
   show_departure_status("Refresh failed");
 }
 
@@ -338,6 +477,7 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  clear_departure_schedule();
   window_destroy(s_window);
 }
 

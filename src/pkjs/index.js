@@ -3,9 +3,12 @@ var clayConfig = require("./clay-config");
 var customClay = require("./custom-clay");
 
 var MAX_DEPARTURES = 3;
-var REFRESH_INTERVAL_MS = 60 * 1000;
-var LOCATION_TIMEOUT_MS = 10 * 1000;
-var LOCATION_MAX_AGE_MS = 5 * 60 * 1000;
+// The watch schedules each countdown change locally. Network refreshes only
+// need to pick up realtime changes from SL, so keep the phone and Bluetooth
+// radios asleep between these less frequent updates.
+var REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+var LOCATION_TIMEOUT_MS = 5 * 1000;
+var LOCATION_MAX_AGE_MS = 30 * 60 * 1000;
 var STOCKHOLM_LONGITUDE_SCALE = 0.51;
 var ROUTES_STORAGE_KEY = "sl-routes";
 
@@ -141,9 +144,14 @@ function formatDeparture(departure, now) {
     return null;
   }
 
-  var minutes = Math.max(0, Math.ceil((expected.getTime() - now.getTime()) / 60000));
+  var minutes = Math.max(0, Math.floor((expected.getTime() - now.getTime()) / 60000));
   var time = departure.expected.substring(11, 16);
-  return time + " (" + minutes + " min)";
+  return {
+    text: time + " (" + minutes + " min)",
+    // Compact representation used by the watch to update countdowns without
+    // waking the phone or making another network request.
+    data: time + "," + Math.floor(expected.getTime() / 1000)
+  };
 }
 
 function fetchDepartures() {
@@ -189,18 +197,25 @@ function fetchDepartures() {
       });
 
       var now = new Date();
-      var lines = matching.slice(0, MAX_DEPARTURES).map(function(departure) {
+      var departures = matching.slice(0, MAX_DEPARTURES).map(function(departure) {
         return formatDeparture(departure, now);
-      }).filter(function(line) {
-        return line !== null;
+      }).filter(function(departure) {
+        return departure !== null;
       });
 
-      if (lines.length === 0) {
+      if (departures.length === 0) {
         sendMessage(routeMessage(route, { status: "No upcoming departures" }));
       } else {
         // Deliberately derive both values from `expected`; SL's `display` field
         // alternates between a clock time and a countdown and is not used.
-        sendMessage(routeMessage(route, { departures: lines.join("\n") }));
+        sendMessage(routeMessage(route, {
+          departures: departures.map(function(departure) {
+            return departure.text;
+          }).join("\n"),
+          departure_data: departures.map(function(departure) {
+            return departure.data;
+          }).join("\n")
+        }));
       }
     } catch (error) {
       console.log("Could not parse SL response: " + error);
@@ -250,11 +265,15 @@ function distanceScore(lat, lon, route) {
 }
 
 function selectClosestRoute(callback) {
-  var hasRouteCoordinates = routes.some(function(route) {
-    return Number.isFinite(route.lat) && Number.isFinite(route.lon);
+  var coordinateSets = {};
+  routes.forEach(function(route) {
+    if (Number.isFinite(route.lat) && Number.isFinite(route.lon)) {
+      coordinateSets[route.lat + "," + route.lon] = true;
+    }
   });
 
-  if (!hasRouteCoordinates || typeof navigator === "undefined" ||
+  // Location cannot affect the choice when all routes belong to one stop.
+  if (Object.keys(coordinateSets).length < 2 || typeof navigator === "undefined" ||
       !navigator.geolocation) {
     callback();
     return;
@@ -289,17 +308,32 @@ function selectClosestRoute(callback) {
     console.log("Could not get phone location: " + error.code + " " + error.message);
     callback();
   }, {
-    enableHighAccuracy: true,
+    // Coarse/cached location is sufficient to choose among configured stops
+    // and avoids powering GPS for every app launch.
+    enableHighAccuracy: false,
     maximumAge: LOCATION_MAX_AGE_MS,
     timeout: LOCATION_TIMEOUT_MS
   });
+}
+
+function restartRefreshTimer() {
+  if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+
+  // Do not wake the phone or send an empty-state message repeatedly when the
+  // user has no configured routes.
+  if (routes.length > 0) {
+    refreshTimer = setInterval(fetchDepartures, REFRESH_INTERVAL_MS);
+  }
 }
 
 Pebble.addEventListener("ready", function() {
   console.log("PebbleKit JS ready");
   routes = loadRoutes();
   selectClosestRoute(fetchDepartures);
-  refreshTimer = setInterval(fetchDepartures, REFRESH_INTERVAL_MS);
+  restartRefreshTimer();
 });
 
 Pebble.addEventListener("appmessage", function(event) {
@@ -325,6 +359,7 @@ Pebble.addEventListener("webviewclosed", function(event) {
     var settings = clay.getSettings(event.response, false);
     var serializedRoutes = settings.routes && settings.routes.value;
     saveRoutes(JSON.parse(serializedRoutes || "[]"));
+    restartRefreshTimer();
     selectClosestRoute(fetchDepartures);
   } catch (error) {
     console.log("Could not save routes: " + error);

@@ -32,7 +32,8 @@
       "route",
       "route_index",
       "route_count",
-      "routes"
+      "routes",
+      "departure_data"
     ],
     "resources": {
       "media": [
