@@ -17,7 +17,9 @@
       "watchface": false
     },
     "messageKeys": [
-      "nextBus"
+      "departures",
+      "status",
+      "refresh"
     ],
     "resources": {
       "media": []
