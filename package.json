@@ -10,7 +10,7 @@
     "@rebble/clay": "^1.0.10"
   },
   "pebble": {
-    "displayName": "pebble-sl",
+    "displayName": "SL Departures",
     "uuid": "c616883b-eb50-4ea8-902f-a309678b685e",
     "sdkVersion": "3",
     "enableMultiJS": true,
@@ -35,7 +35,15 @@
       "routes"
     ],
     "resources": {
-      "media": []
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "IMAGE_MENU_ICON",
+          "file": "images/sl-logo.png",
+          "menuIcon": true,
+          "memoryFormat": "SmallestPalette"
+        }
+      ]
     }
   }
 }
