@@ -1,11 +1,16 @@
-var SITE_ID = 1140; // Rökubbsgatan
-var LINE = "1";
-var DIRECTION_CODE = 1; // Stora Essingen
+var Clay = require("@rebble/clay");
+var clayConfig = require("./clay-config");
+var customClay = require("./custom-clay");
+
 var MAX_DEPARTURES = 3;
 var REFRESH_INTERVAL_MS = 60 * 1000;
+var ROUTES_STORAGE_KEY = "sl-routes";
 
+var clay = new Clay(clayConfig, customClay, { autoHandleEvents: false });
 var refreshTimer = null;
-var requestInProgress = false;
+var currentRequest = null;
+var routes = [];
+var activeRouteIndex = 0;
 
 function sendMessage(message) {
   Pebble.sendAppMessage(message, function() {
@@ -13,6 +18,63 @@ function sendMessage(message) {
   }, function(error) {
     console.log("Could not send message to watch: " + JSON.stringify(error));
   });
+}
+
+function normalizeRoutes(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.filter(function(route) {
+    return route && Number.isFinite(Number(route.siteId)) &&
+      typeof route.stopName === "string" && route.stopName.length > 0 &&
+      typeof route.line === "string" && route.line.length > 0 &&
+      Number.isFinite(Number(route.directionCode)) &&
+      typeof route.direction === "string" && route.direction.length > 0;
+  }).map(function(route) {
+    return {
+      siteId: Number(route.siteId),
+      stopName: route.stopName,
+      line: route.line,
+      directionCode: Number(route.directionCode),
+      direction: route.direction
+    };
+  });
+}
+
+function loadRoutes() {
+  try {
+    return normalizeRoutes(JSON.parse(localStorage.getItem(ROUTES_STORAGE_KEY) || "[]"));
+  } catch (error) {
+    console.log("Could not load routes: " + error);
+    return [];
+  }
+}
+
+function saveRoutes(value) {
+  routes = normalizeRoutes(value);
+  activeRouteIndex = 0;
+  localStorage.setItem(ROUTES_STORAGE_KEY, JSON.stringify(routes));
+}
+
+function activeRoute() {
+  return routes[activeRouteIndex] || null;
+}
+
+function routeMessage(route, values) {
+  values = values || {};
+  values.line = route ? route.line : "";
+  values.route = route ? route.stopName + "\n→ " + route.direction : "No routes configured";
+  return values;
+}
+
+function showEmptyState() {
+  if (currentRequest) {
+    currentRequest.abort();
+    currentRequest = null;
+  }
+
+  sendMessage(routeMessage(null, { status: "Add routes in\nthe phone app" }));
 }
 
 function lastSundayOfMonth(year, month) {
@@ -68,21 +130,30 @@ function formatDeparture(departure, now) {
 }
 
 function fetchDepartures() {
-  if (requestInProgress) {
+  var route = activeRoute();
+  if (!route) {
+    showEmptyState();
     return;
   }
 
-  requestInProgress = true;
+  if (currentRequest) {
+    currentRequest.abort();
+  }
+
   var xhr = new XMLHttpRequest();
-  var url = "https://transport.integration.sl.se/v1/sites/" + SITE_ID + "/departures";
+  currentRequest = xhr;
+  var url = "https://transport.integration.sl.se/v1/sites/" + route.siteId + "/departures";
 
   xhr.open("GET", url, true);
   xhr.timeout = 15000;
   xhr.onload = function() {
-    requestInProgress = false;
+    if (currentRequest !== xhr) {
+      return;
+    }
+    currentRequest = null;
 
     if (xhr.status < 200 || xhr.status >= 300) {
-      sendMessage({ status: "SL error (HTTP " + xhr.status + ")" });
+      sendMessage(routeMessage(route, { status: "SL error (HTTP " + xhr.status + ")" }));
       return;
     }
 
@@ -90,8 +161,9 @@ function fetchDepartures() {
       var response = JSON.parse(xhr.responseText);
       var matching = (response.departures || []).filter(function(departure) {
         return departure.line &&
-          String(departure.line.designation) === LINE &&
-          Number(departure.direction_code) === DIRECTION_CODE &&
+          String(departure.line.designation) === route.line &&
+          Number(departure.direction_code) === route.directionCode &&
+          String(departure.direction) === route.direction &&
           departure.expected;
       });
 
@@ -107,33 +179,50 @@ function fetchDepartures() {
       });
 
       if (lines.length === 0) {
-        sendMessage({ status: "No upcoming departures" });
+        sendMessage(routeMessage(route, { status: "No upcoming departures" }));
       } else {
         // Deliberately derive both values from `expected`; SL's `display` field
         // alternates between a clock time and a countdown and is not used.
-        sendMessage({ departures: lines.join("\n") });
+        sendMessage(routeMessage(route, { departures: lines.join("\n") }));
       }
     } catch (error) {
       console.log("Could not parse SL response: " + error);
-      sendMessage({ status: "Invalid response from SL" });
+      sendMessage(routeMessage(route, { status: "Invalid response from SL" }));
     }
   };
 
   xhr.onerror = function() {
-    requestInProgress = false;
-    sendMessage({ status: "Could not reach SL" });
+    if (currentRequest !== xhr) {
+      return;
+    }
+    currentRequest = null;
+    sendMessage(routeMessage(route, { status: "Could not reach SL" }));
   };
 
   xhr.ontimeout = function() {
-    requestInProgress = false;
-    sendMessage({ status: "SL request timed out" });
+    if (currentRequest !== xhr) {
+      return;
+    }
+    currentRequest = null;
+    sendMessage(routeMessage(route, { status: "SL request timed out" }));
   };
 
   xhr.send();
 }
 
+function changeRoute(offset) {
+  if (routes.length === 0) {
+    showEmptyState();
+    return;
+  }
+
+  activeRouteIndex = (activeRouteIndex + offset + routes.length) % routes.length;
+  fetchDepartures();
+}
+
 Pebble.addEventListener("ready", function() {
   console.log("PebbleKit JS ready");
+  routes = loadRoutes();
   fetchDepartures();
   refreshTimer = setInterval(fetchDepartures, REFRESH_INTERVAL_MS);
 });
@@ -141,5 +230,28 @@ Pebble.addEventListener("ready", function() {
 Pebble.addEventListener("appmessage", function(event) {
   if (event.payload.refresh !== undefined) {
     fetchDepartures();
+  } else if (event.payload.navigate !== undefined) {
+    changeRoute(Number(event.payload.navigate));
+  }
+});
+
+Pebble.addEventListener("showConfiguration", function() {
+  clay.setSettings("routes", JSON.stringify(routes));
+
+  Pebble.openURL(clay.generateUrl());
+});
+
+Pebble.addEventListener("webviewclosed", function(event) {
+  if (!event || !event.response) {
+    return;
+  }
+
+  try {
+    var settings = clay.getSettings(event.response, false);
+    var serializedRoutes = settings.routes && settings.routes.value;
+    saveRoutes(JSON.parse(serializedRoutes || "[]"));
+    fetchDepartures();
+  } catch (error) {
+    console.log("Could not save routes: " + error);
   }
 });

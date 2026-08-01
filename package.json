@@ -2,9 +2,13 @@
   "name": "pebble-sl",
   "author": "foodelevator",
   "version": "1.0.0",
-  "keywords": ["pebble-app"],
+  "keywords": [
+    "pebble-app"
+  ],
   "private": true,
-  "dependencies": {},
+  "dependencies": {
+    "@rebble/clay": "^1.0.10"
+  },
   "pebble": {
     "displayName": "pebble-sl",
     "uuid": "c616883b-eb50-4ea8-902f-a309678b685e",
@@ -19,7 +23,11 @@
     "messageKeys": [
       "departures",
       "status",
-      "refresh"
+      "refresh",
+      "navigate",
+      "line",
+      "route",
+      "routes"
     ],
     "resources": {
       "media": []
