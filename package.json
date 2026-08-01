@@ -1,0 +1,26 @@
+{
+  "name": "pebble-sl",
+  "author": "foodelevator",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "pebble-sl",
+    "uuid": "c616883b-eb50-4ea8-902f-a309678b685e",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "emery"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "nextBus"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}
