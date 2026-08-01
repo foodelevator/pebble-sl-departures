@@ -216,7 +216,12 @@ function changeRoute(offset) {
     return;
   }
 
-  activeRouteIndex = (activeRouteIndex + offset + routes.length) % routes.length;
+  var nextRouteIndex = activeRouteIndex + offset;
+  if (nextRouteIndex < 0 || nextRouteIndex >= routes.length) {
+    return;
+  }
+
+  activeRouteIndex = nextRouteIndex;
   fetchDepartures();
 }
 

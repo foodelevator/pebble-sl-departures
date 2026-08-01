@@ -1,6 +1,7 @@
 #include <pebble.h>
 
 static Window *s_window;
+static Layer *s_content_layer;
 static TextLayer *s_line_layer;
 static TextLayer *s_route_layer;
 static Layer *s_dividers_layer;
@@ -8,6 +9,12 @@ static TextLayer *s_departures_layer;
 static char s_line[16];
 static char s_route[128];
 static char s_departures[128];
+static char s_pending_line[16];
+static char s_pending_route[128];
+static char s_pending_departures[128];
+static PropertyAnimation *s_slide_animation;
+static int8_t s_navigation_direction;
+static bool s_sliding_out;
 
 static void show_departure_status(const char *status) {
   snprintf(s_departures, sizeof(s_departures), "%s", status);
@@ -29,30 +36,97 @@ static void send_command(uint32_t key, int8_t value) {
   }
 }
 
+static void apply_pending_content(void) {
+  snprintf(s_line, sizeof(s_line), "%s", s_pending_line);
+  snprintf(s_route, sizeof(s_route), "%s", s_pending_route);
+  snprintf(s_departures, sizeof(s_departures), "%s", s_pending_departures);
+  text_layer_set_text(s_line_layer, s_line);
+  text_layer_set_text(s_route_layer, s_route);
+  text_layer_set_text(s_departures_layer, s_departures);
+}
+
+static void slide_stopped_handler(Animation *animation, bool finished, void *context);
+
+static void start_slide(GRect from, GRect to, uint32_t duration) {
+  s_slide_animation = property_animation_create_layer_frame(s_content_layer, &from, &to);
+  if (!s_slide_animation) {
+    layer_set_frame(s_content_layer, to);
+    return;
+  }
+
+  Animation *animation = property_animation_get_animation(s_slide_animation);
+  animation_set_duration(animation, duration);
+  animation_set_curve(animation, AnimationCurveEaseInOut);
+  animation_set_handlers(animation, (AnimationHandlers) {
+    .stopped = slide_stopped_handler,
+  }, NULL);
+  animation_schedule(animation);
+}
+
+static void slide_stopped_handler(Animation *animation, bool finished, void *context) {
+  property_animation_destroy(s_slide_animation);
+  s_slide_animation = NULL;
+
+  if (!finished) {
+    return;
+  }
+
+  GRect center = layer_get_bounds(window_get_root_layer(s_window));
+  if (s_sliding_out) {
+    apply_pending_content();
+    GRect start = center;
+    start.origin.y = s_navigation_direction * center.size.h;
+    layer_set_frame(s_content_layer, start);
+    s_sliding_out = false;
+    start_slide(start, center, 180);
+  } else {
+    layer_set_frame(s_content_layer, center);
+    s_navigation_direction = 0;
+  }
+}
+
+static void animate_to_content(const char *line, const char *route, const char *departures) {
+  snprintf(s_pending_line, sizeof(s_pending_line), "%s", line);
+  snprintf(s_pending_route, sizeof(s_pending_route), "%s", route);
+  snprintf(s_pending_departures, sizeof(s_pending_departures), "%s", departures);
+
+  GRect from = layer_get_frame(s_content_layer);
+  GRect to = from;
+  to.origin.y = -s_navigation_direction * from.size.h;
+  s_sliding_out = true;
+  start_slide(from, to, 120);
+}
+
 static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   Tuple *line_tuple = dict_find(iter, MESSAGE_KEY_line);
+  Tuple *route_tuple = dict_find(iter, MESSAGE_KEY_route);
+  Tuple *departures_tuple = dict_find(iter, MESSAGE_KEY_departures);
+  Tuple *status_tuple = dict_find(iter, MESSAGE_KEY_status);
+  Tuple *body_tuple = departures_tuple ? departures_tuple : status_tuple;
+
+  bool route_changed = route_tuple && strcmp(s_route, route_tuple->value->cstring) != 0;
+  if (route_changed && s_navigation_direction != 0 && !s_slide_animation) {
+    animate_to_content(
+        line_tuple ? line_tuple->value->cstring : s_line,
+        route_tuple->value->cstring,
+        body_tuple ? body_tuple->value->cstring : s_departures);
+    return;
+  }
+
   if (line_tuple) {
     snprintf(s_line, sizeof(s_line), "%s", line_tuple->value->cstring);
     text_layer_set_text(s_line_layer, s_line);
   }
 
-  Tuple *route_tuple = dict_find(iter, MESSAGE_KEY_route);
   if (route_tuple) {
     snprintf(s_route, sizeof(s_route), "%s", route_tuple->value->cstring);
     text_layer_set_text(s_route_layer, s_route);
+    s_navigation_direction = 0;
   }
 
-  Tuple *departures_tuple = dict_find(iter, MESSAGE_KEY_departures);
-  if (departures_tuple) {
-    show_departure_status(departures_tuple->value->cstring);
-    APP_LOG(APP_LOG_LEVEL_INFO, "Received departures: %s", s_departures);
-    return;
-  }
-
-  Tuple *status_tuple = dict_find(iter, MESSAGE_KEY_status);
-  if (status_tuple) {
-    show_departure_status(status_tuple->value->cstring);
-    APP_LOG(APP_LOG_LEVEL_INFO, "Received status: %s", s_departures);
+  if (body_tuple) {
+    show_departure_status(body_tuple->value->cstring);
+    APP_LOG(APP_LOG_LEVEL_INFO, "Received departures/status: %s", s_departures);
   }
 }
 
@@ -68,7 +142,10 @@ static void outbox_failed_callback(DictionaryIterator *iter, AppMessageResult re
 }
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
-  send_command(MESSAGE_KEY_navigate, -1);
+  if (!s_slide_animation) {
+    s_navigation_direction = -1;
+    send_command(MESSAGE_KEY_navigate, -1);
+  }
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -76,7 +153,10 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
-  send_command(MESSAGE_KEY_navigate, 1);
+  if (!s_slide_animation) {
+    s_navigation_direction = 1;
+    send_command(MESSAGE_KEY_navigate, 1);
+  }
 }
 
 static void click_config_provider(void *context) {
@@ -106,23 +186,26 @@ static void window_load(Window *window) {
   Layer *window_layer = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(window_layer);
 
+  s_content_layer = layer_create(bounds);
+  layer_add_child(window_layer, s_content_layer);
+
   s_line_layer = create_text_layer(
       GRect(0, -2, bounds.size.w, 61),
       fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD), GTextAlignmentCenter,
       GColorWhite, GColorOxfordBlue);
   text_layer_set_text(s_line_layer, "");
-  layer_add_child(window_layer, text_layer_get_layer(s_line_layer));
+  layer_add_child(s_content_layer, text_layer_get_layer(s_line_layer));
 
   s_route_layer = create_text_layer(
       GRect(0, 59, bounds.size.w, 58),
       fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), GTextAlignmentCenter,
       GColorWhite, GColorCobaltBlue);
   text_layer_set_text(s_route_layer, "No routes configured");
-  layer_add_child(window_layer, text_layer_get_layer(s_route_layer));
+  layer_add_child(s_content_layer, text_layer_get_layer(s_route_layer));
 
   s_dividers_layer = layer_create(GRect(14, 117, bounds.size.w - 28, 108));
   layer_set_update_proc(s_dividers_layer, dividers_update_proc);
-  layer_add_child(window_layer, s_dividers_layer);
+  layer_add_child(s_content_layer, s_dividers_layer);
 
   s_departures_layer = create_text_layer(
       GRect(4, 117, bounds.size.w - 8, 111),
@@ -130,14 +213,18 @@ static void window_load(Window *window) {
       GColorOxfordBlue, GColorClear);
   text_layer_set_text(s_departures_layer, "Add routes in\nthe phone app");
   text_layer_set_overflow_mode(s_departures_layer, GTextOverflowModeTrailingEllipsis);
-  layer_add_child(window_layer, text_layer_get_layer(s_departures_layer));
+  layer_add_child(s_content_layer, text_layer_get_layer(s_departures_layer));
 }
 
 static void window_unload(Window *window) {
+  if (s_slide_animation) {
+    animation_unschedule(property_animation_get_animation(s_slide_animation));
+  }
   text_layer_destroy(s_departures_layer);
   layer_destroy(s_dividers_layer);
   text_layer_destroy(s_route_layer);
   text_layer_destroy(s_line_layer);
+  layer_destroy(s_content_layer);
 }
 
 static void init(void) {

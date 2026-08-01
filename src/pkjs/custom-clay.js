@@ -190,7 +190,8 @@ module.exports = function() {
       setStatus("Loading lines and directions…");
 
       requestJson(
-        "https://transport.integration.sl.se/v1/sites/" + selectedSite.id + "/departures",
+        "https://transport.integration.sl.se/v1/sites/" + selectedSite.id +
+          "/departures?forecast=1200",
         function(error, response) {
           if (error || !response || !Array.isArray(response.departures)) {
             setStatus("Could not load lines and directions from SL.");
