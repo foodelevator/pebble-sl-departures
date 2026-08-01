@@ -2,8 +2,10 @@
 
 static Window *s_window;
 static Layer *s_content_layer;
+static Layer *s_animated_layer;
 static Layer *s_navigation_layer;
 static Layer *s_line_background_layer;
+static Layer *s_route_background_layer;
 static TextLayer *s_line_layer;
 static TextLayer *s_route_layer;
 static Layer *s_dividers_layer;
@@ -19,6 +21,11 @@ static int8_t s_navigation_direction;
 static uint16_t s_route_index;
 static uint16_t s_route_count;
 static bool s_sliding_out;
+
+static const uint32_t SCROLL_OUT_DURATION = 80;
+static const uint32_t SCROLL_IN_DURATION = 110;
+static const int16_t SCROLL_OUT_DISTANCE = 20;
+static const int16_t SCROLL_IN_DISTANCE = 8;
 
 static void show_departure_status(const char *status) {
   snprintf(s_departures, sizeof(s_departures), "%s", status);
@@ -60,16 +67,17 @@ static void apply_pending_content(void) {
 
 static void slide_stopped_handler(Animation *animation, bool finished, void *context);
 
-static void start_slide(GRect from, GRect to, uint32_t duration) {
-  s_slide_animation = property_animation_create_layer_frame(s_content_layer, &from, &to);
+static void start_slide(GRect from, GRect to, uint32_t duration,
+                        AnimationCurve curve) {
+  s_slide_animation = property_animation_create_layer_frame(s_animated_layer, &from, &to);
   if (!s_slide_animation) {
-    layer_set_frame(s_content_layer, to);
+    layer_set_frame(s_animated_layer, to);
     return;
   }
 
   Animation *animation = property_animation_get_animation(s_slide_animation);
   animation_set_duration(animation, duration);
-  animation_set_curve(animation, AnimationCurveEaseInOut);
+  animation_set_curve(animation, curve);
   animation_set_handlers(animation, (AnimationHandlers) {
     .stopped = slide_stopped_handler,
   }, NULL);
@@ -88,12 +96,12 @@ static void slide_stopped_handler(Animation *animation, bool finished, void *con
   if (s_sliding_out) {
     apply_pending_content();
     GRect start = center;
-    start.origin.y = s_navigation_direction * center.size.h;
-    layer_set_frame(s_content_layer, start);
+    start.origin.y = s_navigation_direction * SCROLL_IN_DISTANCE;
+    layer_set_frame(s_animated_layer, start);
     s_sliding_out = false;
-    start_slide(start, center, 180);
+    start_slide(start, center, SCROLL_IN_DURATION, AnimationCurveEaseOut);
   } else {
-    layer_set_frame(s_content_layer, center);
+    layer_set_frame(s_animated_layer, center);
     s_navigation_direction = 0;
   }
 }
@@ -103,11 +111,11 @@ static void animate_to_content(const char *line, const char *route, const char *
   snprintf(s_pending_route, sizeof(s_pending_route), "%s", route);
   snprintf(s_pending_departures, sizeof(s_pending_departures), "%s", departures);
 
-  GRect from = layer_get_frame(s_content_layer);
+  GRect from = layer_get_frame(s_animated_layer);
   GRect to = from;
-  to.origin.y = -s_navigation_direction * from.size.h;
+  to.origin.y = -s_navigation_direction * SCROLL_OUT_DISTANCE;
   s_sliding_out = true;
-  start_slide(from, to, 120);
+  start_slide(from, to, SCROLL_OUT_DURATION, AnimationCurveLinear);
 }
 
 static void inbox_received_callback(DictionaryIterator *iter, void *context) {
@@ -131,11 +139,13 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
     layer_mark_dirty(s_navigation_layer);
   }
 
-  bool route_changed = route_tuple && strcmp(s_route, route_tuple->value->cstring) != 0;
-  if (route_changed && s_navigation_direction != 0 && !s_slide_animation) {
+  bool content_changed =
+      (line_tuple && strcmp(s_line, line_tuple->value->cstring) != 0) ||
+      (route_tuple && strcmp(s_route, route_tuple->value->cstring) != 0);
+  if (content_changed && s_navigation_direction != 0 && !s_slide_animation) {
     animate_to_content(
         line_tuple ? line_tuple->value->cstring : s_line,
-        route_tuple->value->cstring,
+        route_tuple ? route_tuple->value->cstring : s_route,
         body_tuple ? body_tuple->value->cstring : s_departures);
     return;
   }
@@ -207,6 +217,11 @@ static void line_background_update_proc(Layer *layer, GContext *context) {
   graphics_fill_rect(context, layer_get_bounds(layer), 0, GCornerNone);
 }
 
+static void route_background_update_proc(Layer *layer, GContext *context) {
+  graphics_context_set_fill_color(context, GColorCobaltBlue);
+  graphics_fill_rect(context, layer_get_bounds(layer), 0, GCornerNone);
+}
+
 static void dividers_update_proc(Layer *layer, GContext *context) {
   GRect bounds = layer_get_bounds(layer);
   graphics_context_set_stroke_color(context, GColorCobaltBlue);
@@ -249,28 +264,35 @@ static void window_load(Window *window) {
   layer_set_update_proc(s_line_background_layer, line_background_update_proc);
   layer_add_child(s_content_layer, s_line_background_layer);
 
+  s_route_background_layer = layer_create(GRect(0, 59, bounds.size.w, 58));
+  layer_set_update_proc(s_route_background_layer, route_background_update_proc);
+  layer_add_child(s_content_layer, s_route_background_layer);
+
+  s_animated_layer = layer_create(bounds);
+  layer_add_child(s_content_layer, s_animated_layer);
+
   s_line_layer = create_text_layer(
       GRect(0, 3, bounds.size.w, 56),
       fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD), GTextAlignmentCenter,
       GColorWhite, GColorClear);
-  layer_add_child(s_content_layer, text_layer_get_layer(s_line_layer));
+  layer_add_child(s_animated_layer, text_layer_get_layer(s_line_layer));
 
   s_route_layer = create_text_layer(
       GRect(0, 59, bounds.size.w, 58),
       fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), GTextAlignmentCenter,
-      GColorWhite, GColorCobaltBlue);
-  layer_add_child(s_content_layer, text_layer_get_layer(s_route_layer));
+      GColorWhite, GColorClear);
+  layer_add_child(s_animated_layer, text_layer_get_layer(s_route_layer));
 
   s_dividers_layer = layer_create(GRect(14, 117, bounds.size.w - 28, 108));
   layer_set_update_proc(s_dividers_layer, dividers_update_proc);
-  layer_add_child(s_content_layer, s_dividers_layer);
+  layer_add_child(s_animated_layer, s_dividers_layer);
 
   s_departures_layer = create_text_layer(
       GRect(4, 117, bounds.size.w - 8, 111),
       fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD), GTextAlignmentCenter,
       GColorOxfordBlue, GColorClear);
   text_layer_set_overflow_mode(s_departures_layer, GTextOverflowModeTrailingEllipsis);
-  layer_add_child(s_content_layer, text_layer_get_layer(s_departures_layer));
+  layer_add_child(s_animated_layer, text_layer_get_layer(s_departures_layer));
 
   s_navigation_layer = layer_create(bounds);
   layer_set_update_proc(s_navigation_layer, navigation_update_proc);
@@ -288,6 +310,8 @@ static void window_unload(Window *window) {
   layer_destroy(s_dividers_layer);
   text_layer_destroy(s_route_layer);
   text_layer_destroy(s_line_layer);
+  layer_destroy(s_animated_layer);
+  layer_destroy(s_route_background_layer);
   layer_destroy(s_line_background_layer);
   layer_destroy(s_content_layer);
 }
