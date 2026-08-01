@@ -1,7 +1,6 @@
 #include <pebble.h>
 
 static Window *s_window;
-static Layer *s_content_layer;
 static Layer *s_animated_layer;
 static Layer *s_navigation_layer;
 static Layer *s_line_background_layer;
@@ -396,19 +395,16 @@ static void window_load(Window *window) {
   Layer *window_layer = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(window_layer);
 
-  s_content_layer = layer_create(bounds);
-  layer_add_child(window_layer, s_content_layer);
-
   s_line_background_layer = layer_create(GRect(0, 0, bounds.size.w, 59));
   layer_set_update_proc(s_line_background_layer, line_background_update_proc);
-  layer_add_child(s_content_layer, s_line_background_layer);
+  layer_add_child(window_layer, s_line_background_layer);
 
   s_route_background_layer = layer_create(GRect(0, 59, bounds.size.w, 58));
   layer_set_update_proc(s_route_background_layer, route_background_update_proc);
-  layer_add_child(s_content_layer, s_route_background_layer);
+  layer_add_child(window_layer, s_route_background_layer);
 
   s_animated_layer = layer_create(bounds);
-  layer_add_child(s_content_layer, s_animated_layer);
+  layer_add_child(window_layer, s_animated_layer);
 
   s_line_layer = create_text_layer(
       GRect(0, 3, bounds.size.w, 56),
@@ -452,7 +448,6 @@ static void window_unload(Window *window) {
   layer_destroy(s_animated_layer);
   layer_destroy(s_route_background_layer);
   layer_destroy(s_line_background_layer);
-  layer_destroy(s_content_layer);
 }
 
 static void init(void) {

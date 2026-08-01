@@ -189,7 +189,7 @@ function fetchDepartures() {
           String(departure.line.designation) === route.line &&
           Number(departure.direction_code) === route.directionCode &&
           String(departure.direction) === route.direction &&
-          departure.expected;
+          parseSlTime(departure.expected) !== null;
       });
 
       matching.sort(function(a, b) {

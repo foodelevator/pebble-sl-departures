@@ -88,10 +88,10 @@ module.exports = function() {
         select.appendChild(placeholderOption);
       }
 
-      options.forEach(function(option, index) {
+      options.forEach(function(label, index) {
         var element = document.createElement("option");
         element.value = String(index);
-        element.textContent = option.label;
+        element.textContent = label;
         select.appendChild(element);
       });
 
@@ -154,9 +154,7 @@ module.exports = function() {
 
         setStatus("");
         setSelectOptions(stopSelect, searchResults.map(function(site) {
-          return {
-            label: site.name + (site.note ? " — " + site.note : "")
-          };
+          return site.name + (site.note ? " — " + site.note : "");
         }), "Choose a stop");
       }
 
@@ -178,8 +176,9 @@ module.exports = function() {
     }
 
     function selectSite() {
-      var index = Number(stopSelect.get());
-      if (stopSelect.get() === "" || !searchResults[index]) {
+      var value = stopSelect.get();
+      var index = Number(value);
+      if (value === "" || !searchResults[index]) {
         return;
       }
 
@@ -229,9 +228,7 @@ module.exports = function() {
 
           setStatus("");
           setSelectOptions(routeSelect, routeOptions.map(function(option) {
-            return {
-              label: option.line + " · " + option.direction
-            };
+            return option.line + " · " + option.direction;
           }));
           addButton.show();
         }
