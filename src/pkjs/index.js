@@ -1,7 +1,7 @@
 var SITE_ID = 1140; // Rökubbsgatan
 var LINE = "1";
 var DIRECTION_CODE = 1; // Stora Essingen
-var MAX_DEPARTURES = 4;
+var MAX_DEPARTURES = 3;
 var REFRESH_INTERVAL_MS = 60 * 1000;
 
 var refreshTimer = null;
