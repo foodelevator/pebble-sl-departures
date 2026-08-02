@@ -116,6 +116,35 @@ static void countdown_timer_callback(void *context) {
   }
 }
 
+static bool parse_timestamp(const char *value, const char **end,
+                            time_t *timestamp) {
+  uint32_t result = 0;
+  const char *cursor = value;
+
+  if (*cursor < '0' || *cursor > '9') {
+    return false;
+  }
+
+  while (*cursor >= '0' && *cursor <= '9') {
+    uint8_t digit = (uint8_t)(*cursor - '0');
+    // time_t is a signed 32-bit value on Pebble.
+    if (result > 214748364UL ||
+        (result == 214748364UL && digit > 7)) {
+      return false;
+    }
+    result = result * 10 + digit;
+    ++cursor;
+  }
+
+  if (result == 0) {
+    return false;
+  }
+
+  *end = cursor;
+  *timestamp = (time_t)result;
+  return true;
+}
+
 static void set_departure_schedule(const char *value) {
   clear_departure_schedule();
   const char *cursor = value;
@@ -126,15 +155,15 @@ static void set_departure_schedule(const char *value) {
       break;
     }
 
-    char *end;
-    long timestamp = strtol(comma + 1, &end, 10);
-    if (end == comma + 1 || timestamp <= 0) {
+    const char *end;
+    time_t timestamp;
+    if (!parse_timestamp(comma + 1, &end, &timestamp)) {
       break;
     }
 
     memcpy(s_departure_clock[s_departure_count], cursor, 5);
     s_departure_clock[s_departure_count][5] = '\0';
-    s_departure_time[s_departure_count] = (time_t)timestamp;
+    s_departure_time[s_departure_count] = timestamp;
     ++s_departure_count;
 
     if (*end != '\n') {
